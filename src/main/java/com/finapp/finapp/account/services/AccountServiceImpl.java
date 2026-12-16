@@ -72,8 +72,12 @@ public class AccountServiceImpl implements AccountService{
         User user = userService.getCurrentLoggedInUser();
         Account account = accountRepo.findByAccountNumber(accountNumber).orElseThrow(() -> new NotFoundException("Account with account number does not exist"));
 
-        if(!user.getAccounts().contains(account)) {
+        if(!account.getUser().getId().equals(user.getId())) {
             throw new NotFoundException("This account does not belong to you");
+        }
+
+        if(account.getAccountStatus() == AccountStatus.CLOSED) {
+            throw new BadRequestException("Account is already closed");
         }
 
         if(account.getBalance().compareTo(BigDecimal.ZERO) > 0) {

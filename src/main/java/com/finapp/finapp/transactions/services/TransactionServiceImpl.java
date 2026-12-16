@@ -4,6 +4,7 @@ import com.finapp.finapp.account.entity.Account;
 import com.finapp.finapp.account.repo.AccountRepo;
 import com.finapp.finapp.auth_users.entity.User;
 import com.finapp.finapp.auth_users.services.UserService;
+import com.finapp.finapp.enums.AccountStatus;
 import com.finapp.finapp.enums.TransactionStatus;
 import com.finapp.finapp.enums.TransactionType;
 import com.finapp.finapp.exceptions.BadRequestException;
@@ -25,9 +26,9 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.web.bind.annotation.RequestMapping;
 
 import java.util.HashMap;
 import java.util.List;
@@ -35,7 +36,6 @@ import java.util.Map;
 
 @Service
 @RequiredArgsConstructor
-@RequestMapping("/api/transactions")
 @Slf4j
 
 public class TransactionServiceImpl implements TransactionService {
@@ -50,6 +50,16 @@ public class TransactionServiceImpl implements TransactionService {
     @Override
     @Transactional
     public Response<?> createTransaction(TransactionRequest transactionRequest) {
+        if (transactionRequest.getAmount() == null || transactionRequest.getAmount().signum() <= 0) {
+            throw new InvalidTransactionException("Amount must be greater than zero");
+        }
+
+        if (transactionRequest.getTransactionType() == null) {
+            throw new InvalidTransactionException("Transaction type is required");
+        }
+
+        User currentUser = userService.getCurrentLoggedInUser();
+
         Transaction transaction = new Transaction();
 
         transaction.setTransactionType(transactionRequest.getTransactionType());
@@ -57,9 +67,9 @@ public class TransactionServiceImpl implements TransactionService {
         transaction.setDescription(transactionRequest.getDescription());
 
         switch (transactionRequest.getTransactionType()) {
-            case DEPOSIT -> handleDeposit(transactionRequest, transaction);
-            case TRANSFER -> handleTransfer(transactionRequest, transaction);
-            case WITHDRAWAL -> handleWithdrawal(transactionRequest, transaction);
+            case DEPOSIT -> handleDeposit(transactionRequest, transaction, currentUser);
+            case TRANSFER -> handleTransfer(transactionRequest, transaction, currentUser);
+            case WITHDRAWAL -> handleWithdrawal(transactionRequest, transaction, currentUser);
             default -> throw new InvalidTransactionException("Invalid transaction type");
         }
         transaction.setStatus(TransactionStatus.SUCCESS);
@@ -103,18 +113,20 @@ public class TransactionServiceImpl implements TransactionService {
                 .build();
     }
 
-    private void handleDeposit(TransactionRequest request, Transaction transaction) {
-        Account account = accountRepo.findByAccountNumber(request.getAccountNumber()).orElseThrow(() -> new NotFoundException("Account not found"));
+    private void handleDeposit(TransactionRequest request, Transaction transaction, User currentUser) {
+        Account account = lockAccount(request.getAccountNumber(), "Account not found");
+        requireOwnedAndActive(account, currentUser);
 
         account.setBalance(account.getBalance().add(request.getAmount()));
         transaction.setAccount(account);
         accountRepo.save(account);
     }
 
-    private void handleWithdrawal(TransactionRequest request, Transaction transaction) {
-        Account account = accountRepo.findByAccountNumber(request.getAccountNumber()).orElseThrow(() -> new NotFoundException("Account not found!!"));
+    private void handleWithdrawal(TransactionRequest request, Transaction transaction, User currentUser) {
+        Account account = lockAccount(request.getAccountNumber(), "Account not found!!");
+        requireOwnedAndActive(account, currentUser);
 
-        if(account.getBalance().compareTo(transaction.getAmount()) < 0) {
+        if(account.getBalance().compareTo(request.getAmount()) < 0) {
             throw new InsufficientBalanceException("Insufficient balance");
         }
 
@@ -123,9 +135,33 @@ public class TransactionServiceImpl implements TransactionService {
         accountRepo.save(account);
     }
 
-    private void handleTransfer(TransactionRequest request, Transaction transaction) {
-        Account sourceAccount = accountRepo.findByAccountNumber(request.getAccountNumber()).orElseThrow(() -> new NotFoundException("Account not found!!"));
-        Account destinationAccount = accountRepo.findByAccountNumber(request.getDestinationAccountNumber()).orElseThrow(() -> new NotFoundException("Destination Account not found!!"));
+    private void handleTransfer(TransactionRequest request, Transaction transaction, User currentUser) {
+        String sourceNumber = request.getAccountNumber();
+        String destinationNumber = request.getDestinationAccountNumber();
+
+        if (destinationNumber == null || destinationNumber.isBlank()) {
+            throw new InvalidTransactionException("Destination account number is required for a transfer");
+        }
+        if (destinationNumber.equals(sourceNumber)) {
+            throw new InvalidTransactionException("Cannot transfer to the same account");
+        }
+
+        // Lock both rows in a fixed order (by account number) so two opposite
+        // transfers running at the same time can't deadlock each other.
+        Account sourceAccount;
+        Account destinationAccount;
+        if (sourceNumber.compareTo(destinationNumber) < 0) {
+            sourceAccount = lockAccount(sourceNumber, "Account not found!!");
+            destinationAccount = lockAccount(destinationNumber, "Destination Account not found!!");
+        } else {
+            destinationAccount = lockAccount(destinationNumber, "Destination Account not found!!");
+            sourceAccount = lockAccount(sourceNumber, "Account not found!!");
+        }
+
+        requireOwnedAndActive(sourceAccount, currentUser);
+        if (destinationAccount.getAccountStatus() != AccountStatus.ACTIVE) {
+            throw new InvalidTransactionException("Destination account is not active");
+        }
 
         if(sourceAccount.getBalance().compareTo(request.getAmount()) < 0) {
             throw new InsufficientBalanceException("Insufficient balance");
@@ -142,8 +178,23 @@ public class TransactionServiceImpl implements TransactionService {
         transaction.setAccount(sourceAccount);
         transaction.setSourceAccount(sourceAccount.getAccountNumber());
         transaction.setDestinationAccount(destinationAccount.getAccountNumber());
+    }
 
+    private Account lockAccount(String accountNumber, String notFoundMessage) {
+        if (accountNumber == null || accountNumber.isBlank()) {
+            throw new InvalidTransactionException("Account number is required");
+        }
+        return accountRepo.findByAccountNumberForUpdate(accountNumber)
+                .orElseThrow(() -> new NotFoundException(notFoundMessage));
+    }
 
+    private void requireOwnedAndActive(Account account, User currentUser) {
+        if (!account.getUser().getId().equals(currentUser.getId())) {
+            throw new AccessDeniedException("The account does not belong to the authenticated user");
+        }
+        if (account.getAccountStatus() != AccountStatus.ACTIVE) {
+            throw new InvalidTransactionException("Account is not active");
+        }
     }
 
     private void sendTransactionNotification(Transaction t) {
@@ -201,9 +252,9 @@ public class TransactionServiceImpl implements TransactionService {
 
             rcvrVars.put("name", reciever.getFirstName());
             rcvrVars.put("amount", t.getAmount());
-            rcvrVars.put("accountNumber", t.getAccount().getAccountNumber());
+            rcvrVars.put("accountNumber", destinationAccount.getAccountNumber());
             rcvrVars.put("date", t.getTransactionDate());
-            rcvrVars.put("balance", t.getAccount().getBalance());
+            rcvrVars.put("balance", destinationAccount.getBalance());
 
             NotificationDTO notificationDTOForRcvrs = NotificationDTO.builder()
                     .recipient(reciever.getEmail())

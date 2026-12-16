@@ -20,5 +20,7 @@ jobs:
           distribution: 'temurin'
           cache: maven
 
-      - name: Build with Maven (skip tests)
-        run: mvn clean package -DskipTests
+      # Unit tests run on every push. FinappApplicationTests boots the full
+      # context and needs a real MySQL, so it is excluded here.
+      - name: Build and run unit tests
+        run: mvn -B clean package -Dtest='!FinappApplicationTests' -Dsurefire.failIfNoSpecifiedTests=false
