@@ -12,7 +12,7 @@ import java.util.List;
 
 @RestController
 @RequestMapping("/api/roles")
-@PreAuthorize("hasAuthority('ADMIN)")
+@PreAuthorize("hasAuthority('ADMIN')")
 @RequiredArgsConstructor
 public class RoleController {
 

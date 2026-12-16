@@ -26,12 +26,13 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
-import java.util.Collections;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -55,21 +56,13 @@ public class AuthServiceImpl implements AuthService {
     private String resetLink;
 
     @Override
+    @Transactional
     public Response<String> register(RegisterationRequest request) {
-        List<Role> roles;
-
-        if(request.getRoles() == null || request.getRoles().isEmpty()) {
-            Role defaultRole = roleRepo.findByName("CUSTOMER")
-                    .orElseThrow(() -> new NotFoundException("CUSTOMER role not found"));
-
-            roles = Collections.singletonList(defaultRole);
-        } else {
-            roles = request.getRoles().stream()
-                    .map(roleName-> roleRepo.findByName(roleName)
-                            .orElseThrow(() -> new NotFoundException("Role not found: " + roleName)))
-                    .toList();
-
-        }
+        // Self-registration always creates a CUSTOMER. AUDITOR / ADMIN are granted
+        // by an administrator, never chosen by the person signing up.
+        Role defaultRole = roleRepo.findByName("CUSTOMER")
+                .orElseThrow(() -> new NotFoundException("CUSTOMER role not found"));
+        List<Role> roles = new ArrayList<>(List.of(defaultRole));
 
         if(userRepo.findByEmail(request.getEmail()).isPresent()) {
             throw new BadRequestException("user account with this email already exists");
@@ -134,10 +127,13 @@ public class AuthServiceImpl implements AuthService {
         String email = loginRequest.getEmail();
         String password = loginRequest.getPassword();
 
-        User user = userRepo.findByEmail(email).orElseThrow(() -> new NotFoundException("Email not found!"));
+        // Same error for an unknown email and a wrong password, so the login
+        // endpoint can't be used to discover which emails have accounts.
+        User user = userRepo.findByEmail(email)
+                .orElseThrow(() -> new BadCredentialsException("Invalid email or password"));
 
         if(!passwordEncoder.matches(password, user.getPassword())) {
-            throw new BadRequestException("Password does not match!");
+            throw new BadCredentialsException("Invalid email or password");
         }
 
         String token = tokenService.generateToken(email);

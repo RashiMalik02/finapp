@@ -23,7 +23,7 @@ public class TransactionController {
     @GetMapping("/{accountNumber}")
     public ResponseEntity<Response<?>> getTrasactionsForMyAccount(@PathVariable String accountNumber,
                                                                   @RequestParam(defaultValue = "0") int page ,
-                                                                  @RequestParam(defaultValue = "0") int size) {
+                                                                  @RequestParam(defaultValue = "20") int size) {
         return ResponseEntity.ok(transactionService.getTransactionsForAnAccount(accountNumber, page , size));
     }
 }
